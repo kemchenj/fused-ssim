@@ -32,11 +32,13 @@ class FusedSSIMMap(torch.autograd.Function):
         return None, None, grad, None, None, None
 
 def fused_ssim(img1, img2, padding="same", train=True):
+    return fused_ssim_map(img1, img2, padding, train).mean()
+
+def fused_ssim_map(img1, img2, padding="same", train=True):
     C1 = 0.01 ** 2
     C2 = 0.03 ** 2
 
     assert padding in allowed_padding
 
     img1 = img1.contiguous()
-    map = FusedSSIMMap.apply(C1, C2, img1, img2, padding, train)
-    return map.mean()
+    return FusedSSIMMap.apply(C1, C2, img1, img2, padding, train)
