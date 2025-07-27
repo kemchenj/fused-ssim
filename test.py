@@ -1,9 +1,47 @@
 from fused_ssim import fused_ssim_map
-import ssim_map
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
+from torch.autograd import Variable
+from math import exp
 
-B, CH, H, W = 1, 3, 1440, 1920
+def gaussian(window_size, sigma):
+    gauss = torch.Tensor([exp(-(x - window_size // 2) ** 2 / float(2 * sigma ** 2)) for x in range(window_size)])
+    return gauss / gauss.sum()
+
+def create_window(window_size, channel):
+    _1D_window = gaussian(window_size, 1.5).unsqueeze(1)
+    _2D_window = _1D_window.mm(_1D_window.t()).float().unsqueeze(0).unsqueeze(0)
+    window = Variable(_2D_window.expand(channel, 1, window_size, window_size).contiguous())
+    return window
+
+def ssim_map(img1, img2, window_size=11):
+    channel = img1.size(-3)
+    window = create_window(window_size, channel)
+    if img1.is_cuda:
+        window = window.cuda(img1.get_device())
+    window = window.type_as(img1)
+    return _ssim_map(img1, img2, window, window_size, channel)
+
+def _ssim_map(img1, img2, window, window_size, channel):
+    mu1 = F.conv2d(img1, window, padding=window_size // 2, groups=channel)
+    mu2 = F.conv2d(img2, window, padding=window_size // 2, groups=channel)
+
+    mu1_sq = mu1.pow(2)
+    mu2_sq = mu2.pow(2)
+    mu1_mu2 = mu1 * mu2
+
+    sigma1_sq = F.conv2d(img1 * img1, window, padding=window_size // 2, groups=channel) - mu1_sq
+    sigma2_sq = F.conv2d(img2 * img2, window, padding=window_size // 2, groups=channel) - mu2_sq
+    sigma12 = F.conv2d(img1 * img2, window, padding=window_size // 2, groups=channel) - mu1_mu2
+
+    C1 = 0.01 ** 2
+    C2 = 0.03 ** 2
+
+    return ((2 * mu1_mu2 + C1) * (2 * sigma12 + C2)) / ((mu1_sq + mu2_sq + C1) * (sigma1_sq + sigma2_sq + C2))
+
+
+B, CH, H, W = 3, 3, 1440, 1920
 
 with torch.no_grad():
   img1 = nn.Parameter(torch.rand([B, CH, H, W], device="cuda"))
@@ -12,4 +50,8 @@ with torch.no_grad():
   ssim_map_result = ssim_map.ssim_map(img1, img2)
   fused_ssim_map_result = fused_ssim_map(img1, img2)
 
-  print(torch.allclose(ssim_map_result, fused_ssim_map_result))
+  is_close = torch.isclose(ssim_map_result, fused_ssim_map_result)
+
+  print(is_close)
+  print(is_close.sum())
+  print(is_close.sum() / is_close.numel())
